@@ -346,9 +346,9 @@ class InvestmentStatement
     end
   end
 
-  # Unrealized gains across all holdings, summed in family currency
+  # Unrealized gains across priced holdings, summed in family currency
   def unrealized_gains
-    holdings_with_avg_costs.sum do |holding|
+    priced_holdings(holdings_with_avg_costs).sum do |holding|
       trend = holding.trend
       trend ? convert_to_family_currency(trend.value, holding.currency) : 0
     end
@@ -370,12 +370,7 @@ class InvestmentStatement
   end
 
   def unrealized_gains_trend
-    holdings = holdings_with_avg_costs
-    return nil if holdings.empty?
-
-    # Only include holdings with known cost basis in the calculation, and a
-    # currency that converts: one without a rate would add zero to both legs.
-    holdings_with_cost_basis = holdings.select { |h| h.avg_cost && convertible?(h.currency) }
+    holdings_with_cost_basis = priced_holdings(holdings_with_avg_costs).select(&:avg_cost)
     return nil if holdings_with_cost_basis.empty?
 
     current = holdings_with_cost_basis.sum do |h|
@@ -858,11 +853,10 @@ class InvestmentStatement
     end
 
     # Each current holding's day change legs in family currency, for the
-    # holdings that have a previous snapshot and a currency that converts.
+    # priced holdings that have a previous snapshot.
     # Memoized.
     def day_change_legs
-      @day_change_legs ||= current_holdings.to_a.filter_map do |h|
-        next nil unless convertible?(h.currency)
+      @day_change_legs ||= priced_holdings(current_holdings.to_a).filter_map do |h|
         t = holding_day_change(h)
         next nil unless t
         [

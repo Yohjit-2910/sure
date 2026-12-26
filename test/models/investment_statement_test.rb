@@ -446,6 +446,35 @@ class InvestmentStatementTest < ActiveSupport::TestCase
     assert allocation.all? { |a| a.amount.currency.iso_code == "USD" }
   end
 
+  test "summary returns compare only priced holdings and still show the others in coverage" do
+    account = create_investment_account(balance: 2100)
+    priced = Security.create!(ticker: "PRCD", name: "Priced")
+    missing = Security.create!(ticker: "NOPX", name: "Unpriced")
+    [ [ priced, 10, 205, 210, 200 ], [ missing, 5, 100, 0, 100 ] ].each do |security, qty, yesterday, today, cost|
+      account.holdings.create!(security: security, date: Date.yesterday, qty: qty, price: yesterday, amount: qty * yesterday, currency: "USD")
+      account.holdings.create!(security: security, date: Date.current, qty: qty, price: today, amount: qty * today, currency: "USD", cost_basis: cost, cost_basis_locked: true)
+    end
+
+    assert_equal 100, @statement.unrealized_gains
+    gains = @statement.unrealized_gains_trend
+    assert_equal [ 2100, 2000 ], [ gains.current.amount, gains.previous.amount ]
+    change = @statement.day_change
+    assert_equal [ 2100, 2050 ], [ change.current.amount, change.previous.amount ]
+    assert_equal [ 1, 2 ], @statement.day_change_coverage
+  end
+
+  test "summary returns are unavailable when no holding has a current price" do
+    account = create_investment_account(balance: 0)
+    security = Security.create!(ticker: "NOPX", name: "Unpriced")
+    account.holdings.create!(security: security, date: Date.yesterday, qty: 5, price: 100, amount: 500, currency: "USD")
+    account.holdings.create!(security: security, date: Date.current, qty: 5, price: 0, amount: 0, currency: "USD", cost_basis: 100, cost_basis_locked: true)
+
+    assert_nil @statement.unrealized_gains_trend
+    assert_equal 0, @statement.unrealized_gains
+    assert_nil @statement.day_change
+    assert_equal [ 0, 1 ], @statement.day_change_coverage
+  end
+
   test "unrealized_gains sums in family currency with mixed-currency holdings" do
     usd_account = create_investment_account(balance: 2100, currency: "USD")
     eur_account = create_investment_account(balance: 2000, currency: "EUR")
