@@ -414,7 +414,7 @@ class Holding < ApplicationRecord
   # Set cost_basis from user input (locks the value). The figure covers the
   # units held now; a trade entered later is not covered by it, whatever its date.
   def set_manual_cost_basis!(value)
-    update!(
+    update_cost_basis!(
       cost_basis: value,
       cost_basis_source: "manual",
       cost_basis_locked: true,
@@ -438,17 +438,19 @@ class Holding < ApplicationRecord
   def unlock_cost_basis!
     transaction do
       if cost_basis_carried?
-        update!(cost_basis_locked: false, cost_basis_carried: false, cost_basis: nil, cost_basis_source: nil, **RELEASED_LOCK)
+        update_cost_basis!(cost_basis_locked: false, cost_basis_carried: false, cost_basis: nil, cost_basis_source: nil, **RELEASED_LOCK)
       else
-        update!(cost_basis_locked: false, **RELEASED_LOCK)
+        update_cost_basis!(cost_basis_locked: false, **RELEASED_LOCK)
       end
 
       position = account.holdings.where(security_id: security_id, currency: currency, cost_basis_locked: true)
       next_lock = position.where(cost_basis_carried: false).where("date > ?", date).minimum(:date)
       carried = position.where(cost_basis_carried: true)
       carried = carried.where("date < ?", next_lock) if next_lock
-      carried.update_all(cost_basis_locked: false, cost_basis_carried: false, cost_basis: nil, cost_basis_source: nil, updated_at: Time.current, **RELEASED_LOCK)
-      position.where(cost_basis_carried: false).where("date < ?", date).update_all(cost_basis_locked: false, updated_at: Time.current, **RELEASED_LOCK)
+      # Earlier provider rows must not rejoin the latest import on unlock.
+      timestamp = Arel.sql("CASE WHEN account_provider_id IS NULL THEN CURRENT_TIMESTAMP ELSE updated_at END")
+      carried.update_all(cost_basis_locked: false, cost_basis_carried: false, cost_basis: nil, cost_basis_source: nil, updated_at: timestamp, **RELEASED_LOCK)
+      position.where(cost_basis_carried: false).where("date < ?", date).update_all(cost_basis_locked: false, updated_at: timestamp, **RELEASED_LOCK)
     end
   end
 
@@ -743,6 +745,19 @@ class Holding < ApplicationRecord
   end
 
   private
+    # CurrentForInvestmentAccounts uses a provider row's updated_at as its
+    # import day. Invalidate the report and series caches through the account
+    # instead, keeping the imported positions together.
+    def update_cost_basis!(attributes)
+      return update!(attributes) unless account_provider_id
+
+      transaction do
+        assign_attributes(attributes)
+        save!(touch: false)
+        account.touch
+      end
+    end
+
     # The cost basis columns for a remap merge of `moved` into `existing`.
     # The merged figure is made of the rows that hold units: a negative row
     # is units gone, not units bought, so it adds no cost, as a sale leaves

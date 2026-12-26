@@ -75,6 +75,39 @@ class InvestmentStatementTest < ActiveSupport::TestCase
     assert_in_delta 3021.92, @statement.portfolio_value, 0.001
   end
 
+  test "editing and unlocking a linked cost basis keeps the entire latest import current" do
+    account = create_investment_account(balance: 2000)
+    provider = synced_provider_for(account)
+    first, second = %w[AAA BBB].map do |ticker|
+      security = Security.create!(ticker: ticker, name: ticker)
+      account.holdings.create!(account_provider: provider, security: security, date: Date.yesterday,
+        qty: 10, price: 100, amount: 1000, currency: "USD", updated_at: 1.day.ago)
+    end
+    older = account.holdings.create!(account_provider: provider, security: first.security, date: 2.days.ago.to_date,
+      qty: 10, price: 100, amount: 1000, currency: "USD", updated_at: 2.days.ago, cost_basis_locked: true, cost_basis: 80)
+    expected = [ first, second ].map(&:id).sort
+    current = -> { InvestmentStatement.new(@family).current_holdings.map(&:id).sort }
+    version = -> { InvestmentStatement.new(@family).send(:series_cache_key, :gains, Period.last_30_days) }
+    assert_equal expected, current.call
+
+    travel 1.second do
+      assert_changes version do
+        first.set_manual_cost_basis!(90)
+      end
+      assert_equal expected, current.call
+      assert_equal 90, first.reload.cost_basis
+    end
+
+    travel 2.seconds do
+      assert_changes version do
+        first.unlock_cost_basis!
+      end
+      assert_not first.reload.cost_basis_locked?
+      assert_not older.reload.cost_basis_locked?
+      assert_equal expected, current.call
+    end
+  end
+
   test "current_holdings includes holdings from every investment account regardless of currency" do
     usd_account = create_investment_account(balance: 2100, currency: "USD")
     eur_account = create_investment_account(balance: 2000, currency: "EUR")
