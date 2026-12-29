@@ -17,31 +17,38 @@ class SnaptradeItem::Syncer
 
     # Phase 1: Import data from SnapTrade API
     sync.update!(status_text: "Importing accounts from SnapTrade...") if sync.respond_to?(:status_text)
-    snaptrade_item.import_latest_snaptrade_data(sync: sync)
+    imported_links = snaptrade_item.import_latest_snaptrade_data(sync: sync)
 
     # Phase 2: Collect setup statistics
-    finalize_setup_counts(sync)
+    provider_accounts = snaptrade_item.snaptrade_accounts.preload(:linked_account)
+    finalize_setup_counts(sync, provider_accounts)
 
     # Phase 3: Process holdings and activities for linked accounts
-    # Preload account_provider and account to avoid N+1 queries
-    linked_snaptrade_accounts = snaptrade_item.linked_snaptrade_accounts.includes(account_provider: :account)
-    if linked_snaptrade_accounts.any?
+    # Recheck the link and status after the provider calls. A new or
+    # reassigned link needs its own import before we can use its cash.
+    accounts = provider_accounts.select do |row|
+      account = row.current_account
+      account && account.id == imported_links[row.id] && !account.disabled? && !account.pending_deletion?
+    end
+    if accounts.any?
       sync.update!(status_text: "Processing holdings and activities...") if sync.respond_to?(:status_text)
-      snaptrade_item.process_accounts
+      snaptrade_item.process_accounts(accounts)
 
       # Phase 4: Schedule balance calculations
       sync.update!(status_text: "Calculating balances...") if sync.respond_to?(:status_text)
+      account_ids = accounts.map { |row| row.current_account.id }
       snaptrade_item.schedule_account_syncs(
+        account_ids: account_ids,
         parent_sync: sync,
         window_start_date: sync.window_start_date,
         window_end_date: sync.window_end_date
       )
 
       # Phase 5: Collect transaction, trades, and holdings statistics
-      account_ids = linked_snaptrade_accounts.filter_map { |sa| sa.current_account&.id }
       collect_transaction_stats(sync, account_ids: account_ids, source: "snaptrade")
       collect_trades_stats(sync, account_ids: account_ids, source: "snaptrade")
-      collect_holdings_stats(sync, holdings_count: count_holdings, label: "processed")
+      holdings_count = accounts.sum { |row| Array(row.raw_holdings_payload).size }
+      collect_holdings_stats(sync, holdings_count: holdings_count, label: "processed")
     end
 
     # Mark sync health
@@ -74,11 +81,7 @@ class SnaptradeItem::Syncer
       merge_sync_stats(sync, "total_errors" => import_stats["total_errors"].to_i + failures.size)
     end
 
-    def count_holdings
-      snaptrade_item.snaptrade_accounts.sum { |sa| Array(sa.raw_holdings_payload).size }
-    end
-
-    def finalize_setup_counts(sync)
+    def finalize_setup_counts(sync, provider_accounts)
       sync.update!(status_text: "Checking account configuration...") if sync.respond_to?(:status_text)
 
       total_accounts = snaptrade_item.total_accounts_count
@@ -93,6 +96,6 @@ class SnaptradeItem::Syncer
       end
 
       # Collect setup stats
-      collect_setup_stats(sync, provider_accounts: snaptrade_item.snaptrade_accounts)
+      collect_setup_stats(sync, provider_accounts: provider_accounts)
     end
 end

@@ -50,16 +50,9 @@ class SnaptradeItem < ApplicationRecord
     raise
   end
 
-  def process_accounts
-    return [] if snaptrade_accounts.empty?
-
+  def process_accounts(provider_accounts)
     results = []
-    # Process only accounts that are linked to a Sure account
-    linked_snaptrade_accounts.includes(account_provider: :account).each do |snaptrade_account|
-      account = snaptrade_account.current_account
-      next unless account
-      next if account.pending_deletion? || account.disabled?
-
+    provider_accounts.each do |snaptrade_account|
       begin
         result = SnaptradeAccount::Processor.new(snaptrade_account).process
         results << { snaptrade_account_id: snaptrade_account.id, success: true, result: result }
@@ -72,12 +65,11 @@ class SnaptradeItem < ApplicationRecord
     results
   end
 
-  def schedule_account_syncs(parent_sync: nil, window_start_date: nil, window_end_date: nil)
-    linked_accounts = accounts.reject { |a| a.pending_deletion? || a.disabled? }
-    return [] if linked_accounts.empty?
-
+  def schedule_account_syncs(account_ids:, parent_sync: nil, window_start_date: nil, window_end_date: nil)
     results = []
-    linked_accounts.each do |account|
+    linked_accounts.where(id: account_ids).each do |account|
+      next if account.pending_deletion? || account.disabled?
+
       begin
         account.sync_later(
           parent_sync: parent_sync,

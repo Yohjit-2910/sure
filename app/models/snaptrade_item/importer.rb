@@ -25,22 +25,21 @@ class SnaptradeItem::Importer
     Rails.logger.info "SnaptradeItem::Importer - Starting import for item #{snaptrade_item.id}"
 
     # Step 1: Fetch and store all accounts
-    import_accounts
+    linked_accounts = import_accounts
 
     # Step 2: For LINKED accounts only, fetch holdings and activities
-    linked_accounts = SnaptradeAccount
-      .where(snaptrade_item_id: snaptrade_item.id)
-      .joins(:account_provider)
+    Rails.logger.info "SnaptradeItem::Importer - Found #{linked_accounts.length} linked accounts to process"
 
-    Rails.logger.info "SnaptradeItem::Importer - Found #{linked_accounts.count} linked accounts to process"
-
+    # Cash is already refreshed. Keep the links selected for positions and
+    # activities so a mid-sync enable cannot pair fresh cash with old holdings.
+    imported_links = {}
     linked_accounts.each do |snaptrade_account|
-      # Not processed later either (SnaptradeItem#process_accounts), so what
-      # SnapTrade no longer has of it is not an error worth showing.
       account = snaptrade_account.current_account
-      next if account&.disabled? || account&.pending_deletion?
+      next if account.disabled? || account.pending_deletion? || snaptrade_account.snaptrade_account_id.blank?
 
-      import_account_data(snaptrade_account)
+      import_holdings(snaptrade_account)
+      import_activities(snaptrade_account)
+      imported_links[snaptrade_account.id] = account.id
     end
     # Again, now the accounts are read: one that could not be is recorded and
     # passed over, so nothing else tells the sync.
@@ -49,6 +48,8 @@ class SnaptradeItem::Importer
     snaptrade_item.upsert_snaptrade_snapshot!(stats)
     # A Personal key hit its rate limit: fail this sync, the next one resumes.
     raise snaptrade_provider.rate_limit_error if snaptrade_provider.rate_limit_error
+
+    imported_links
   rescue Provider::Snaptrade::AuthenticationError => e
     snaptrade_item.update!(status: :requires_update)
     raise
@@ -115,6 +116,16 @@ class SnaptradeItem::Importer
 
       # Clean up accounts that no longer exist upstream
       prune_removed_accounts(upstream_account_ids) if all_accounts_identified
+
+      # Setup needs a cash total for unlinked accounts. Linked accounts
+      # wait for positions, even when their balances have already arrived.
+      linked, unlinked = snaptrade_item.snaptrade_accounts.preload(:linked_account).partition(&:current_account)
+      unlinked.each do |row|
+        row.take_total_from_cash! if fresh_balance_ids.include?(row.id)
+      rescue => e
+        Rails.logger.warn "SnaptradeItem::Importer - Failed to set cash total for account #{row.id}: #{e.message}"
+      end
+      linked
     end
 
     def import_account(account_data)
@@ -137,26 +148,11 @@ class SnaptradeItem::Importer
         # Pass raw hashes - model handles conversion
         snaptrade_account.upsert_balances!(balances)
         fresh_balance_ids << snaptrade_account.id
-        # A linked account waits for this sync's holdings (see import_holdings).
-        # An unlinked one has none fetched, and setup creates its Sure account
-        # with this total.
-        snaptrade_account.take_total_from_cash! unless snaptrade_account.current_account
       rescue => e
         Rails.logger.warn "SnaptradeItem::Importer - Failed to fetch balances for account #{snaptrade_account_id}: #{e.message}"
       end
 
       stats["accounts_imported"] = stats.fetch("accounts_imported", 0) + 1
-    end
-
-    def import_account_data(snaptrade_account)
-      snaptrade_account_id = snaptrade_account.snaptrade_account_id
-      return if snaptrade_account_id.blank?
-
-      # Import holdings
-      import_holdings(snaptrade_account)
-
-      # Import activities (chunked for history)
-      import_activities(snaptrade_account)
     end
 
     def import_holdings(snaptrade_account)
@@ -413,6 +409,7 @@ class SnaptradeItem::Importer
       orphaned = snaptrade_item.snaptrade_accounts
         .where.not(snaptrade_account_id: upstream_account_ids)
         .where.not(snaptrade_account_id: nil)
+        .preload(:linked_account)
 
       orphaned.each do |snaptrade_account|
         # Only delete if not linked to a Sure account

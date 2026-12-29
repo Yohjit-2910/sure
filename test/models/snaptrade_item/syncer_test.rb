@@ -57,6 +57,85 @@ class SnaptradeItem::SyncerTest < ActiveSupport::TestCase
     end
   end
 
+  test "re-enabling a skipped account during another import waits for fresh positions" do
+    other = snaptrade_accounts(:vanguard_ira)
+    other_account = link(other).account
+    account = @linked.reload.current_account
+    account.update_columns(status: "disabled", balance: 100)
+    @linked.update!(snaptrade_account_id: SecureRandom.uuid, current_balance: 100, cash_balance: 0,
+                    raw_holdings_payload: [ { "units" => 1, "price" => 100 } ])
+
+    # The holding was sold. Cash refreshes before the importer checks status.
+    @provider.stubs(:list_accounts).returns([ { "id" => @linked.snaptrade_account_id, "name" => @linked.name } ])
+    @provider.stubs(:get_balances).returns([ { "currency" => { "code" => "USD" }, "cash" => 100 } ])
+    @provider.expects(:get_positions).with do |account_id:|
+      account.update_columns(status: "active")
+      account_id == other.snaptrade_account_id
+    end.returns([])
+
+    SnaptradeAccount.in_order_of(:id, [ @linked.id, other.id ]).scoping do
+      SnaptradeItem::Syncer.new(@item).perform_sync(@sync)
+    end
+
+    assert_equal 100, @linked.reload.cash_balance
+    assert_nil @linked.last_holdings_sync
+    assert_equal 100, account.reload.balance
+    assert_not account.syncs.exists?(parent: @sync)
+    assert other_account.syncs.exists?(parent: @sync)
+    assert_equal 0, @sync.reload.sync_stats["holdings_processed"]
+
+    following = @item.syncs.create!
+    SnaptradeItem::Syncer.new(@item).perform_sync(following)
+
+    assert_empty @linked.reload.raw_holdings_payload
+    assert_equal 100, account.reload.balance
+    assert account.syncs.exists?(parent: following)
+  end
+
+  test "an account disabled while positions are fetched is not processed or scheduled" do
+    account = @linked.reload.current_account
+    @provider.expects(:get_positions).with do |account_id:|
+      account.update_columns(status: "disabled")
+      account_id == @linked.snaptrade_account_id
+    end.returns([])
+
+    SnaptradeItem::Syncer.new(@item).perform_sync(@sync)
+
+    assert_not_nil @linked.reload.last_holdings_sync
+    assert_equal 0, account.reload.balance
+    assert_not account.syncs.exists?(parent: @sync)
+  end
+
+  test "positions fetched for one link are not applied to a replacement account" do
+    link = @linked.reload.account_provider
+    replacement = @item.family.accounts.create!(name: "Replacement", balance: 50, currency: "USD", accountable: Investment.new)
+    @provider.expects(:get_positions).with do |account_id:|
+      link.update!(account: replacement)
+      account_id == @linked.snaptrade_account_id
+    end.returns([])
+
+    SnaptradeItem::Syncer.new(@item).perform_sync(@sync)
+
+    assert_equal replacement, @linked.reload.current_account
+    assert_equal 50, replacement.reload.balance
+    assert_not replacement.syncs.exists?(parent: @sync)
+  end
+
+  test "the importer checks linked account statuses in one query" do
+    other = snaptrade_accounts(:vanguard_ira)
+    link other
+    rows = [ @linked, other ].map do |row|
+      row.update!(snaptrade_account_id: SecureRandom.uuid)
+      { "id" => row.snaptrade_account_id, "name" => row.name }
+    end
+    @provider.stubs(:list_accounts).returns(rows)
+    @provider.stubs(:get_balances).returns([])
+
+    assert_queries_match(/FROM "accounts"/, count: 1) do
+      @item.import_latest_snaptrade_data(sync: @sync)
+    end
+  end
+
   test "a sync that read everything has no errors, whatever the one before it had" do
     @provider.stubs(:get_positions).raises(Provider::Snaptrade::ApiError.new("HTTP 404"))
     SnaptradeItem::Syncer.new(@item).perform_sync(@sync)
