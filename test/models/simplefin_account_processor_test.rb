@@ -10,6 +10,28 @@ class SimplefinAccountProcessorTest < ActiveSupport::TestCase
     )
   end
 
+  test "zero-share awards do not inflate a position or reduce its cash balance" do
+    lots = [
+      { "id" => "vested", "symbol" => "ACME", "shares" => "100", "market_value" => "10000" },
+      { "id" => "award-1", "symbol" => "ACME", "shares" => "0.00", "market_value" => "5000" },
+      { "id" => "award-2", "symbol" => "ACME", "shares" => 0, "market_value" => "5000" }
+    ]
+    source = @item.simplefin_accounts.create!(name: "Brokerage", account_id: "awards", account_type: "investment",
+      currency: "USD", current_balance: 10_200, raw_holdings_payload: lots)
+    account = accounts(:investment)
+    account.update!(simplefin_account: source)
+    security = Security.create!(ticker: "ACME", name: "Acme")
+    Security::Resolver.any_instance.stubs(:resolve).returns(security)
+
+    SimplefinAccount::Processor.new(source).process
+
+    position = account.holdings.find_by!(security: security, date: Date.current)
+    assert_equal 200, account.reload.cash_balance
+    assert_equal [ 100, 10_000, 100 ], [ position.qty, position.amount, position.price ]
+    assert_equal "simplefin_vested_#{Date.current}", position.external_id
+    assert_equal lots, source.reload.raw_holdings_payload
+  end
+
   test "inverts negative balance for credit card liabilities" do
     sfin_acct = SimplefinAccount.create!(
       simplefin_item: @item,

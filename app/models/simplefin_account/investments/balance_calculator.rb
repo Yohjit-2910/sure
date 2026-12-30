@@ -1,6 +1,8 @@
 # SimpleFin Investment balance calculator
 # SimpleFin provides clear balance and holdings data, so calculations are simpler than Plaid
 class SimplefinAccount::Investments::BalanceCalculator
+  include SimplefinAccount::Investments::HoldingValues
+
   def initialize(simplefin_account)
     @simplefin_account = simplefin_account
   end
@@ -40,8 +42,7 @@ class SimplefinAccount::Investments::BalanceCalculator
       return BigDecimal("0") unless holdings_data.present?
 
       holdings_data.sum do |holding|
-        # Skip money market funds - they're cash equivalents
-        next BigDecimal("0") if cash_equivalent?(holding)
+        next BigDecimal("0") if cash_equivalent?(holding) || zero_share_lot?(holding)
 
         parse_market_value(holding["market_value"])
       end

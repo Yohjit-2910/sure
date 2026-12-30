@@ -1,4 +1,6 @@
 class SimplefinAccount::Investments::HoldingsProcessor
+  include SimplefinAccount::Investments::HoldingValues
+
   def initialize(simplefin_account)
     @simplefin_account = simplefin_account
   end
@@ -24,6 +26,8 @@ class SimplefinAccount::Investments::HoldingsProcessor
 
     holdings_data.each do |simplefin_holding|
       begin
+        next if zero_share_lot?(simplefin_holding)
+
         symbol = simplefin_holding["symbol"].presence
         holding_id = simplefin_holding["id"]
         description = simplefin_holding["description"].to_s.strip
@@ -60,8 +64,8 @@ class SimplefinAccount::Investments::HoldingsProcessor
         # NOTE: "value" is intentionally excluded from the market_value fallback chain
         # because some brokerages (e.g. Vanguard, Fidelity) use "value" to mean cost basis,
         # which would cause the system to display average cost as current price. (GH #1182)
-        qty = parse_decimal(any_of(simplefin_holding, %w[shares quantity qty units]))
-        raw_market_value = any_of(simplefin_holding, %w[market_value current_value])
+        qty = parse_decimal(quantity_from(simplefin_holding))
+        raw_market_value = market_value_from(simplefin_holding)
         market_value = parse_decimal(raw_market_value)
         # An explicit market_value of 0 (a delisted or worthless position) is a
         # real value, not a missing one, so it must not fall back to the
@@ -334,19 +338,6 @@ class SimplefinAccount::Investments::HoldingsProcessor
       end
     rescue ArgumentError => e
       Rails.logger.error "Failed to parse SimpleFin holding date #{created_timestamp}: #{e.message}"
-      nil
-    end
-
-    # Returns the first non-empty value for any of the provided keys in the given hash
-    def any_of(hash, keys)
-      return nil unless hash.respond_to?(:[])
-      Array(keys).each do |k|
-        # Support symbol or string keys
-        v = hash[k]
-        v = hash[k.to_s] if v.nil?
-        v = hash[k.to_sym] if v.nil?
-        return v if !v.nil? && v.to_s.strip != ""
-      end
       nil
     end
 

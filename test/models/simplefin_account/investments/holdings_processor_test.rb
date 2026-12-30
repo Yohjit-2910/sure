@@ -333,6 +333,15 @@ class SimplefinAccount::Investments::HoldingsProcessorTest < ActiveSupport::Test
     assert_nil position[:cost_basis]
   end
 
+  test "a positive value is retained when the share count is absent or invalid" do
+    [ nil, " ", "unknown" ].each do |shares|
+      lot = { "id" => "lot-a", "symbol" => "AAPL", "market_value" => "100" }
+      lot["shares"] = shares unless shares.nil?
+
+      assert_equal 100, process_single_holding(lot)[:amount]
+    end
+  end
+
   test "an explicit zero market_value is kept instead of falling back to purchase_price" do
     # A delisted, worthless position: SimpleFIN reports market_value 0.00 but a
     # non-zero purchase_price. Falling back to the purchase price stored it at
