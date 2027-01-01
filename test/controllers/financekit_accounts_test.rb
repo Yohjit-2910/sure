@@ -50,9 +50,12 @@ class FinancekitAccountsTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_includes response.body, I18n.t("accounts.confirm_unlink.warning_wallet_connection")
 
-    assert_no_difference [ "Account.count", "Entry.count", "FinancekitAccount.count", "FinancekitTransaction.count" ] do
-      delete unlink_account_url(account)
+    assert_no_difference [ "Account.count", "FinancekitAccount.count", "FinancekitTransaction.count" ] do
+      assert_difference "Entry.count", 1 do
+        delete unlink_account_url(account)
+      end
     end
+    assert_equal 125, account.reload.opening_anchor_balance
     assert_redirected_to accounts_url
     assert_not account.reload.linked?
     assert_equal "revoked", @item.reload.status

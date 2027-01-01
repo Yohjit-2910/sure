@@ -81,7 +81,7 @@ class FinancekitItem < ApplicationRecord
       replaces_financekit_item&.revoke!(release_lineages_except: mappings.map(&:financekit_account_lineage_id))
       mappings.each do |mapping|
         lineage = mapping.financekit_account_lineage
-        lineage.create_account_provider!(account: lineage.account) unless lineage.account_provider
+        lineage.attach_provider! unless lineage.account_provider
       end
 
       token = rotate_credential! # pipelock:ignore Credential in URL
@@ -130,7 +130,7 @@ class FinancekitItem < ApplicationRecord
   def disconnect!(disposition: ProviderDisconnectable::DEFAULT_DISPOSITION)
     discard = discarding?(disposition)
     family.with_lock do
-      revoke!(release_lineages_except: [])
+      revoke!(discard: discard)
       # Recorded inside the revoke so the intent is durable before any job
       # exists. A deletion the family asked for must not be lost to a queue that
       # happened to be unreachable a moment later.
@@ -143,12 +143,12 @@ class FinancekitItem < ApplicationRecord
     purge_requested_at.present? && purge_completed_at.nil?
   end
 
-  def revoke!(release_lineages_except: [])
+  def revoke!(release_lineages_except: [], discard: false)
     lock!
     revoke_pending_batches!("connection_revoked")
     update!(status: "revoked", credential_digest: nil)
     financekit_account_lineages.distinct.where.not(id: release_lineages_except).find_each do |lineage|
-      release_lineage_link!(lineage)
+      release_lineage_link!(lineage, retain_balance: !discard)
     end
   end
 
@@ -194,7 +194,11 @@ class FinancekitItem < ApplicationRecord
       financekit_account_lineages.distinct.find_each { |lineage| release_lineage_link!(lineage) }
     end
 
-    def release_lineage_link!(lineage)
-      lineage.account_provider&.destroy! unless lineage.other_active_writer_than?(self)
+    def release_lineage_link!(lineage, retain_balance: false)
+      return unless lineage.account_provider
+      return if lineage.other_active_writer_than?(self)
+
+      lineage.retain_balance! if retain_balance
+      lineage.account_provider.destroy!
     end
 end

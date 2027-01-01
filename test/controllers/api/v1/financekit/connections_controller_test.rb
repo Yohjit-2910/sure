@@ -232,7 +232,8 @@ class Api::V1::Financekit::ConnectionsControllerTest < ActionDispatch::Integrati
     # promises: the connection goes, the money stays.
     assert_equal "revoked", @item.reload.status
     assert_nil @item.purge_requested_at
-    assert_equal 1, account.entries.where(source: "financekit").count
+    assert_equal 1, account.entries.where(source: "financekit", entryable_type: "Transaction").count
+    assert_equal 125, account.reload.opening_anchor_balance
     assert_empty enqueued_jobs.select { |job| job[:job] == FinancekitPurgeJob }
   end
 

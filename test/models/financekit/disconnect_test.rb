@@ -16,7 +16,7 @@ class Financekit::DisconnectTest < ActiveSupport::TestCase
     assert_equal "revoked", @item.reload.status
     assert_nil @item.purge_requested_at
     assert Account.exists?(account.id)
-    assert_equal 1, account.entries.where(source: "financekit").count
+    assert_equal 1, account.entries.where(source: "financekit", entryable_type: "Transaction").count
     assert_equal 1, @source.financekit_transactions.count
     assert_equal 1, @source.financekit_balance_observations.count
     assert_not @source.financekit_account_lineage.reload.discarded?
