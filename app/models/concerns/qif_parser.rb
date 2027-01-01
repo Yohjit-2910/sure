@@ -119,7 +119,12 @@ module QifParser
     utf8_attempt = binary.dup.force_encoding("UTF-8")
     return utf8_attempt if utf8_attempt.valid_encoding?
 
-    FALLBACK_ENCODINGS.each do |encoding|
+    # Classic Mac exports use bare CR line endings. Many Mac Roman bytes also
+    # decode as Windows-1252, but with different meanings (e.g. 0xBF is ø).
+    encodings = FALLBACK_ENCODINGS
+    encodings = [ "macRoman", *encodings ] if binary.include?("\r") && !binary.include?("\n")
+
+    encodings.each do |encoding|
       begin
         return binary.encode("UTF-8", encoding)
       rescue Encoding::UndefinedConversionError

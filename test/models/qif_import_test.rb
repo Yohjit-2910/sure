@@ -647,6 +647,27 @@ class QifImportTest < ActiveSupport::TestCase
     assert_equal "!Type:CCard\n", result
   end
 
+  test "classic Mac QIF files preserve Mac Roman tags and their transaction references" do
+    content = "!Type:Tag\rNTroms\xBF\r^\r!Type:Bank\rD1/2'24\rT-10\rLTravel/Troms\xBF\r^\r".b
+
+    assert_equal [ "Tromsø" ], QifParser.parse_tags(content).map(&:name)
+    assert_equal [ "Tromsø" ], QifParser.parse(content).first.tags
+  end
+
+  test "CR-only QIF files prefer valid UTF-8 over Mac Roman" do
+    content = "!Type:Tag\rNTromsø\r^\r".b
+
+    assert_equal [ "Tromsø" ], QifParser.parse_tags(content).map(&:name)
+  end
+
+  test "Windows QIF files with CRLF or LF keep Windows-1252 characters" do
+    [ "\r\n", "\n" ].each do |ending|
+      content = [ "!Type:Tag", "NTroms\xF8", "^" ].join(ending).b
+
+      assert_equal [ "Tromsø" ], QifParser.parse_tags(content).map(&:name)
+    end
+  end
+
   # ── QifParser: opening balance ───────────────────────────────────────────────
 
   test "parse skips Opening Balance transaction" do
